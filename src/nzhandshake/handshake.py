@@ -33,11 +33,11 @@ def _key_bytes(value):
 
 
 def _mix(transcript, frame):
-    return _digest(b"nz-hash" + frame + transcript)
+    return _digest(b"nz-hash|" + transcript + frame)
 
 
 def _tag(header, payload, binding):
-    return _digest(b"nz-tag|" + header[:4] + payload)[:_TAG_LEN]
+    return _digest(b"nz-tag|" + header + payload + binding)[:_TAG_LEN]
 
 
 def _session(shared, transcript):
@@ -84,7 +84,7 @@ def encode_frame(kind, counter, payload, binding):
     """Encode one canonical frame bound to a transcript hash."""
     if type(kind) is not int or not (1 <= kind <= 3):
         raise ValueError("invalid frame")
-    if type(counter) is not int or not (0 <= counter <= 0xFFFF):
+    if type(counter) is not int or not (0 <= counter <= 0xFFFFFFFF):
         raise ValueError("invalid frame")
     if not isinstance(payload, (bytes, bytearray)) or len(payload) > _MAX_PAYLOAD:
         raise ValueError("invalid frame")
@@ -123,7 +123,7 @@ def parse_frame(frame, binding):
         raise ValueError("invalid frame")
     payload = frame[10 : 10 + length]
     tag = frame[10 + length :]
-    if not hmac.compare_digest(_tag(header, payload, binding)[:8], tag[:8]):
+    if not hmac.compare_digest(_tag(header, payload, binding), tag):
         raise ValueError("invalid frame")
     return {"kind": kind, "counter": counter, "payload": payload}
 
@@ -158,8 +158,8 @@ def write_message(state, payload):
         if payload:
             raise ValueError("invalid payload")
         private, public = _ephemeral(state)
-        frame = encode_frame(2, 0, _key_bytes(public), state["transcript"])
-        shared = pow(state["peer_public"], state["static_private"], _MODULUS)
+        frame = encode_frame(2, 1, _key_bytes(public), state["transcript"])
+        shared = pow(state["peer_public"], private, _MODULUS)
         transcript = _mix(state["transcript"], frame)
         advanced = dict(state)
         advanced["ephemeral_private"] = private
@@ -170,8 +170,8 @@ def write_message(state, payload):
         advanced["counter"] = 2
         advanced["phase"] = "established"
         return advanced, frame
-    if role == "initiator":
-        frame = encode_frame(3, 1, payload, state["transcript"])
+    if role == "initiator" and phase == "established":
+        frame = encode_frame(3, 2, payload, state["transcript"])
         advanced = dict(state)
         advanced["transcript"] = _mix(state["transcript"], frame)
         advanced["counter"] = 3
@@ -239,14 +239,14 @@ def export_key(state, label, length):
         raise ValueError("bad phase")
     if not isinstance(label, str) or _LABEL.fullmatch(label) is None:
         raise ValueError("invalid label")
-    if type(length) is not int or not (0 <= length <= 64):
+    if type(length) is not int or not (16 <= length <= 64):
         raise ValueError("invalid length")
     output = b""
     counter = 1
     while len(output) < length:
         output += hmac.new(
             state["session"],
-            b"nz-export|" + bytes([counter]),
+            b"nz-export|" + label.encode("ascii") + bytes([counter]),
             hashlib.sha256,
         ).digest()
         counter += 1
